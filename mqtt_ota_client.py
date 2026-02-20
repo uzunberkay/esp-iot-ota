@@ -5,6 +5,7 @@ import time
 import paho.mqtt.client as mqtt
 from PyQt5.QtCore import QObject, pyqtSignal
 
+from crypto_utils import PayloadCrypto
 from ota_protocol import (
     ACK_TIMEOUT_SEC,
     CMD_ABORT,
@@ -40,12 +41,38 @@ class MqttOtaClient(QObject):
         self._ack_chunk_index = -1
         self._last_status = ""
         self._stop_flag = False
+        self._crypto = PayloadCrypto()
 
     @property
     def is_connected(self) -> bool:
         return self._client is not None and self._client.is_connected()
 
-    def connect_broker(self, host: str, port: int, username: str = "", password: str = ""):
+    def set_encryption_key(self, key: str):
+        self._crypto = PayloadCrypto(key)
+        if self._crypto.enabled:
+            self.log_message.emit("AES-128-GCM şifreleme aktif.")
+        else:
+            self.log_message.emit("Şifreleme devre dışı (anahtar boş).")
+
+    def _encrypt_payload(self, data: bytes) -> bytes:
+        if self._crypto.enabled:
+            return self._crypto.encrypt(data)
+        return data
+
+    def _decrypt_payload(self, data: bytes) -> bytes:
+        if self._crypto.enabled:
+            return self._crypto.decrypt(data)
+        return data
+
+    def connect_broker(
+        self,
+        host: str,
+        port: int,
+        username: str = "",
+        password: str = "",
+        tls: bool = False,
+        ca_cert_path: str = "",
+    ):
         if self._client is not None:
             try:
                 self._client.disconnect()
@@ -57,11 +84,19 @@ class MqttOtaClient(QObject):
         if username:
             self._client.username_pw_set(username, password)
 
+        if tls:
+            import ssl
+            if ca_cert_path:
+                self._client.tls_set(ca_certs=ca_cert_path, tls_version=ssl.PROTOCOL_TLSv1_2)
+            else:
+                self._client.tls_set(tls_version=ssl.PROTOCOL_TLSv1_2)
+            self.log_message.emit("TLS etkinleştirildi.")
+
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_message = self._on_message
 
-        self.log_message.emit(f"Bağlanılıyor: {host}:{port}")
+        self.log_message.emit(f"Bağlanılıyor: {host}:{port} {'(TLS)' if tls else '(plaintext)'}")
         try:
             self._client.connect(host, port, keepalive=60)
             self._client.loop_start()
@@ -108,7 +143,8 @@ class MqttOtaClient(QObject):
             self._ack_event.set()
             if self.is_connected and self._device_id:
                 topic = format_topic(TOPIC_COMMAND, self._device_id)
-                self._client.publish(topic, CMD_ABORT, qos=1)
+                abort_payload = self._encrypt_payload(CMD_ABORT.encode("utf-8"))
+                self._client.publish(topic, abort_payload, qos=1)
             self.log_message.emit("OTA iptal edildi.")
 
     # ── MQTT Callbacks ──────────────────────────────────────
@@ -128,10 +164,17 @@ class MqttOtaClient(QObject):
 
     def _on_message(self, client, userdata, msg: mqtt.MQTTMessage):
         topic = msg.topic
+        raw = msg.payload
+
         try:
-            payload = msg.payload.decode("utf-8")
+            raw = self._decrypt_payload(raw)
+        except Exception:
+            pass
+
+        try:
+            payload = raw.decode("utf-8")
         except UnicodeDecodeError:
-            payload = msg.payload.hex()
+            payload = raw.hex()
 
         self.log_message.emit(f"← [{topic}] {payload}")
 
@@ -174,7 +217,8 @@ class MqttOtaClient(QObject):
 
         try:
             info_topic = format_topic(TOPIC_INFO, self._device_id)
-            info_payload = json.dumps(fw.to_dict())
+            info_payload = json.dumps(fw.to_dict()).encode("utf-8")
+            info_payload = self._encrypt_payload(info_payload)
             self.log_message.emit(f"→ Firmware bilgisi gönderiliyor: {fw.file_name} ({fw.file_size} byte, {fw.total_chunks} chunk)")
             self._client.publish(info_topic, info_payload, qos=1)
 
@@ -193,6 +237,7 @@ class MqttOtaClient(QObject):
                     return
 
                 chunk_data = read_chunk_with_crc(fw.file_path, i)
+                chunk_data = self._encrypt_payload(chunk_data)
                 chunk_topic = format_topic(TOPIC_CHUNK, self._device_id, index=i)
 
                 sent = False
@@ -220,7 +265,8 @@ class MqttOtaClient(QObject):
 
             cmd_topic = format_topic(TOPIC_COMMAND, self._device_id)
             self._ack_event.clear()
-            self._client.publish(cmd_topic, CMD_VERIFY, qos=1)
+            verify_payload = self._encrypt_payload(CMD_VERIFY.encode("utf-8"))
+            self._client.publish(cmd_topic, verify_payload, qos=1)
             self.log_message.emit("→ 'verify' komutu gönderildi, doğrulama bekleniyor...")
 
             if not self._ack_event.wait(timeout=ACK_TIMEOUT_SEC * 5):
@@ -228,7 +274,8 @@ class MqttOtaClient(QObject):
                 return
 
             if "success" in self._last_status:
-                self._client.publish(cmd_topic, CMD_REBOOT, qos=1)
+                reboot_payload = self._encrypt_payload(CMD_REBOOT.encode("utf-8"))
+                self._client.publish(cmd_topic, reboot_payload, qos=1)
                 self.log_message.emit("→ 'reboot' komutu gönderildi.")
                 self._finish_ota(True, "OTA güncelleme başarılı! Cihaz yeniden başlatılıyor.")
             else:

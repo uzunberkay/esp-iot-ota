@@ -1,9 +1,10 @@
 import binascii
 import hashlib
+import hmac
 import math
 import os
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CHUNK_SIZE = 4096  # 4 KB
 MAX_RETRIES = 3
@@ -29,9 +30,10 @@ class FirmwareInfo:
     md5_hash: str
     sha256_hash: str
     total_chunks: int
+    signature: str = ""
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "file_name": self.file_name,
             "file_size": self.file_size,
             "md5": self.md5_hash,
@@ -39,6 +41,9 @@ class FirmwareInfo:
             "total_chunks": self.total_chunks,
             "chunk_size": CHUNK_SIZE,
         }
+        if self.signature:
+            d["signature"] = self.signature
+        return d
 
 
 def compute_md5(file_path: str) -> str:
@@ -63,12 +68,37 @@ def compute_sha256(file_path: str) -> str:
     return h.hexdigest()
 
 
-def prepare_firmware(file_path: str) -> FirmwareInfo:
+def compute_hmac_signature(sha256_hex: str, signing_key: str) -> str:
+    """HMAC-SHA256(key, sha256_hex) — firmware imzasi."""
+    return hmac.new(
+        signing_key.encode("utf-8"),
+        sha256_hex.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def compute_key_proof(signing_key: str) -> str:
+    """HMAC-SHA256(key, OTA_KEY_CHECK_STRING) — basinda key eslesmesi icin."""
+    return hmac.new(
+        signing_key.encode("utf-8"),
+        OTA_KEY_CHECK_STRING.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def prepare_firmware(file_path: str, signing_key: str = "") -> FirmwareInfo:
     file_size = os.path.getsize(file_path)
     md5_hash = compute_md5(file_path)
     sha256_hash = compute_sha256(file_path)
     total_chunks = math.ceil(file_size / CHUNK_SIZE)
     file_name = os.path.basename(file_path)
+
+    signature = ""
+    key_proof = ""
+    if signing_key:
+        signature = compute_hmac_signature(sha256_hash, signing_key)
+        key_proof = compute_key_proof(signing_key)
+
     return FirmwareInfo(
         file_path=file_path,
         file_name=file_name,
@@ -76,6 +106,8 @@ def prepare_firmware(file_path: str) -> FirmwareInfo:
         md5_hash=md5_hash,
         sha256_hash=sha256_hash,
         total_chunks=total_chunks,
+        signature=signature,
+        key_proof=key_proof,
     )
 
 

@@ -4,6 +4,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont, QIcon
 from PyQt5.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -172,6 +173,19 @@ class MainWindow(QMainWindow):
         row2.addWidget(self.input_pass, 2)
         broker_layout.addLayout(row2)
 
+        row_tls = QHBoxLayout()
+        self.chk_tls = QCheckBox("TLS Kullan")
+        self.chk_tls.setStyleSheet("color: #cdd6f4; font-size: 12px;")
+        row_tls.addWidget(self.chk_tls)
+        self.input_ca_cert = QLineEdit()
+        self.input_ca_cert.setReadOnly(True)
+        self.input_ca_cert.setPlaceholderText("CA sertifikası (ca.crt) — opsiyonel")
+        row_tls.addWidget(self.input_ca_cert, 3)
+        self.btn_browse_ca = QPushButton("CA Seç")
+        self.btn_browse_ca.setEnabled(False)
+        row_tls.addWidget(self.btn_browse_ca)
+        broker_layout.addLayout(row_tls)
+
         row3 = QHBoxLayout()
         self.btn_connect = QPushButton("Bağlan")
         self.btn_disconnect = QPushButton("Bağlantıyı Kes")
@@ -215,6 +229,22 @@ class MainWindow(QMainWindow):
         self.lbl_file_info = QLabel("")
         self.lbl_file_info.setStyleSheet("color: #6c7086; font-size: 11px;")
         fw_layout.addWidget(self.lbl_file_info)
+
+        fw_sign_row = QHBoxLayout()
+        fw_sign_row.addWidget(QLabel("Signing Key:"))
+        self.input_signing_key = QLineEdit()
+        self.input_signing_key.setPlaceholderText("HMAC-SHA256 imza anahtarı (opsiyonel)")
+        self.input_signing_key.setEchoMode(QLineEdit.Password)
+        fw_sign_row.addWidget(self.input_signing_key, 3)
+        fw_layout.addLayout(fw_sign_row)
+
+        fw_enc_row = QHBoxLayout()
+        fw_enc_row.addWidget(QLabel("Encryption Key:"))
+        self.input_encryption_key = QLineEdit()
+        self.input_encryption_key.setPlaceholderText("AES-128-GCM şifreleme anahtarı (opsiyonel)")
+        self.input_encryption_key.setEchoMode(QLineEdit.Password)
+        fw_enc_row.addWidget(self.input_encryption_key, 3)
+        fw_layout.addLayout(fw_enc_row)
 
         root_layout.addWidget(fw_group)
 
@@ -265,8 +295,28 @@ class MainWindow(QMainWindow):
         # ── Signals (internal UI only) ──────────────────────
         self.btn_clear_log.clicked.connect(self.log_text.clear)
         self.btn_browse.clicked.connect(self._browse_file)
+        self.btn_browse_ca.clicked.connect(self._browse_ca_cert)
+        self.chk_tls.toggled.connect(self._on_tls_toggled)
 
     # ── UI Helpers ──────────────────────────────────────────
+
+    def _on_tls_toggled(self, checked: bool):
+        self.btn_browse_ca.setEnabled(checked)
+        if checked:
+            self.input_port.setValue(8883)
+        else:
+            self.input_port.setValue(1883)
+            self.input_ca_cert.clear()
+
+    def _browse_ca_cert(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "CA Sertifikası Seç",
+            "",
+            "Certificate Files (*.crt *.pem *.cer);;All Files (*)",
+        )
+        if path:
+            self.input_ca_cert.setText(path)
 
     def _browse_file(self):
         path, _ = QFileDialog.getOpenFileName(

@@ -26,7 +26,10 @@ def main():
             return
         device_id = window.input_device_id.text().strip()
         client.set_device_id(device_id)
-        client.connect_broker(host, port, user, pwd)
+
+        use_tls = window.chk_tls.isChecked()
+        ca_path = window.input_ca_cert.text().strip()
+        client.connect_broker(host, port, user, pwd, tls=use_tls, ca_cert_path=ca_path)
 
     def on_disconnect_clicked():
         client.disconnect_broker()
@@ -62,12 +65,20 @@ def main():
             window.append_log("Firmware dosyası seçilmedi!")
             return
 
-        firmware = prepare_firmware(file_path)
+        encryption_key = window.input_encryption_key.text().strip()
+        client.set_encryption_key(encryption_key)
+
+        signing_key = window.input_signing_key.text().strip()
+        firmware = prepare_firmware(file_path, signing_key=signing_key)
+
+        sign_info = ""
+        if firmware.signature:
+            sign_info = f"\n  İmza:   {firmware.signature[:32]}..."
         window.append_log(
             f"Firmware hazırlandı: {firmware.file_name} | "
             f"{firmware.file_size:,} byte | {firmware.total_chunks} chunk\n"
             f"  MD5:    {firmware.md5_hash}\n"
-            f"  SHA256: {firmware.sha256_hash}"
+            f"  SHA256: {firmware.sha256_hash}{sign_info}"
         )
         window.progress_bar.setValue(0)
         window.progress_bar.setMaximum(firmware.total_chunks)
